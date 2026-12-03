@@ -47,6 +47,13 @@ function isBekendeGebruiker(gebruikersnaam: string): boolean {
   return GEBRUIKERS.some((g) => g.gebruikersnaam === gebruikersnaam)
 }
 
+export function actieveDashboardGebruikers(): string[] {
+  if (!process.env.DASHBOARD_SESSIE_SECRET) return []
+  return GEBRUIKERS
+    .filter(({ envVar }) => /^[a-f0-9]{64}$/i.test(process.env[envVar]?.trim() ?? ''))
+    .map(({ gebruikersnaam }) => gebruikersnaam)
+}
+
 const encoder = new TextEncoder()
 
 /** Web Crypto in plaats van node:crypto, zodat dit ook in de Edge-proxy werkt. */

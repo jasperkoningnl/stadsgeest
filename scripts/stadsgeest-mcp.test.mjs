@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, rmdir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomBytes } from 'node:crypto'
 import { after, before, test } from 'node:test'
-import { pathToFileURL } from 'node:url'
 import { createClient } from '@libsql/client'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -17,18 +12,15 @@ import { autoriseerMcp, MCP_ORIGIN, MCP_RESOURCE, MCP_SCOPE, trekMcpTokenIn, wis
 import wooSchema from '../scraper/src/woo-factor-schema.cjs'
 import oauthSchema from '../scraper/migrate-stadsgeest-mcp.cjs'
 
-let map
-let bestand
-let db
 let client
 let dbHttp
+const hash = waarde => createHash('sha256').update(waarde).digest('base64url')
+const bestaandJasperToken = randomBytes(32).toString('base64url')
+const access = waarde => ({ authorization: `Bearer ${waarde}` })
 
 before(async () => {
-  map = await mkdtemp(join(tmpdir(), 'stadsgeest-mcp-'))
-  bestand = join(map, 'test.db')
-  const fixture = new DatabaseSync(bestand)
-  try {
-    fixture.exec(`
+  dbHttp = createClient({ url: 'file::memory:' })
+  await dbHttp.executeMultiple(`
       CREATE TABLE dossiers (id INTEGER PRIMARY KEY, naam TEXT, slug TEXT UNIQUE);
       CREATE TABLE tips (id INTEGER PRIMARY KEY, titel TEXT, kern TEXT, gemeente TEXT, categorie TEXT,
         soort TEXT, score INTEGER, status TEXT, created_at TEXT, dossier_id INTEGER, trefwoorden TEXT,
@@ -56,51 +48,56 @@ before(async () => {
         (100, 'Primaire bron', 'https://example.org/primair', 1, '2026-10-16', '2026-10-17', 'Ruwe tekst'),
         (101, 'Media', 'javascript:alert(1)', 2, NULL, '2026-10-17', '');
       INSERT INTO sources VALUES (1, 'Gemeente', 1, NULL), (2, 'Media', 3, 'spiegel');
-    `)
-    for (const sql of wooSchema.SCHEMA) fixture.exec(sql)
-    for (const sql of oauthSchema.statements) fixture.exec(sql)
-    const controle = { datum: '2026-10-17', handeling: 'Gezocht op titel', resultaat: 'Controle gedaan', status: 'voltooid' }
-    const analyse = {
-      id: 'wijkteams-leemte',
-      dossier_slug: 'wijkteams',
-      titel: 'Onderliggende afrekening',
-      vraag: 'Welke stukken dragen de terugvordering?',
-      belang: 'Inzicht in lokale zorgcapaciteit',
-      vermoeden: 'De bron noemt een terugvordering',
-      ontstaansgrond: 'afgeleid',
-      houder: 'Gemeente Amersfoort',
-      periode: { van: '2026-01-01', tot: '2026-10-17' },
-      documenten: ['Vaststellingsstukken'],
-      tegenverklaring: 'Een andere periode kan de daling verklaren',
-      uitkomst: 'informatieleemte',
-      beperking: 'Alleen de gecontroleerde bronnen',
-      vervolg: 'Vraag de afrekening op',
-      controle: { technisch: [controle], online: [controle] },
-      bronnen: [{ titel: 'Rapport', url: 'https://example.org/rapport', toelichting: 'Primaire bron' }],
-      concept: 'Oude tekst',
-      actor: 'intern',
-    }
-    const bewaarWoo = fixture.prepare(`INSERT INTO woo_factor_cases
-      (id, dossier_id, analyse_json, analyse_hash, concept, besluit, revision, decided_by, updated_at)
-      VALUES (?, ?, ?, 'fixture', ?, ?, ?, 'intern', ?)`)
-    bewaarWoo.run(analyse.id, 1, JSON.stringify(analyse), 'Actuele tekst', 'goedgekeurd', 2, '2026-10-18')
-    const gevonden = { ...analyse, id: 'wijkteams-gevonden', uitkomst: 'document_gevonden', concept: '' }
-    bewaarWoo.run(gevonden.id, 1, JSON.stringify(gevonden), '', 'te_beoordelen', 1, '2026-10-17')
-    fixture.prepare(`INSERT INTO woo_factor_cases (id, dossier_id, analyse_json, analyse_hash)
-      VALUES ('andere-analyse', 2, '{"titel":"Onvoltooid","uitkomst":"in_onderzoek"}', 'fixture')`).run()
-  } finally {
-    fixture.close()
+  `)
+  await dbHttp.batch(wooSchema.SCHEMA, 'write')
+  await dbHttp.batch(oauthSchema.statements, 'write')
+  const straks = Math.floor(Date.now() / 1000) + 3600
+  await dbHttp.execute({
+    sql: 'INSERT INTO mcp_oauth_grants (access_hash, access_vervalt, vervalt) VALUES (?, ?, ?)',
+    args: [hash(bestaandJasperToken), straks, straks],
+  })
+  const controle = { datum: '2026-10-17', handeling: 'Gezocht op titel', resultaat: 'Controle gedaan', status: 'voltooid' }
+  const analyse = {
+    id: 'wijkteams-leemte',
+    dossier_slug: 'wijkteams',
+    titel: 'Onderliggende afrekening',
+    vraag: 'Welke stukken dragen de terugvordering?',
+    belang: 'Inzicht in lokale zorgcapaciteit',
+    vermoeden: 'De bron noemt een terugvordering',
+    ontstaansgrond: 'afgeleid',
+    houder: 'Gemeente Amersfoort',
+    periode: { van: '2026-01-01', tot: '2026-10-17' },
+    documenten: ['Vaststellingsstukken'],
+    tegenverklaring: 'Een andere periode kan de daling verklaren',
+    uitkomst: 'informatieleemte',
+    beperking: 'Alleen de gecontroleerde bronnen',
+    vervolg: 'Vraag de afrekening op',
+    controle: { technisch: [controle], online: [controle] },
+    bronnen: [{ titel: 'Rapport', url: 'https://example.org/rapport', toelichting: 'Primaire bron' }],
+    concept: 'Oude tekst',
+    actor: 'intern',
   }
+  const gevonden = { ...analyse, id: 'wijkteams-gevonden', uitkomst: 'document_gevonden', concept: '' }
+  const bewaarWoo = `INSERT INTO woo_factor_cases
+    (id, dossier_id, analyse_json, analyse_hash, concept, besluit, revision, decided_by, updated_at)
+    VALUES (?, ?, ?, 'fixture', ?, ?, ?, 'intern', ?)`
+  await dbHttp.batch([
+    { sql: bewaarWoo, args: [analyse.id, 1, JSON.stringify(analyse), 'Actuele tekst', 'goedgekeurd', 2, '2026-10-18'] },
+    { sql: bewaarWoo, args: [gevonden.id, 1, JSON.stringify(gevonden), '', 'te_beoordelen', 1, '2026-10-17'] },
+    `INSERT INTO woo_factor_cases (id, dossier_id, analyse_json, analyse_hash)
+      VALUES ('andere-analyse', 2, '{"titel":"Onvoltooid","uitkomst":"in_onderzoek"}', 'fixture')`,
+  ], 'write')
 
-  db = new DatabaseSync(bestand, { readOnly: true })
-  dbHttp = createClient({ url: pathToFileURL(bestand).href })
-  const server = maakStadsgeestServer((sql, args) => {
+  await oauthSchema.migreer(dbHttp)
+  await oauthSchema.migreer(dbHttp)
+  const server = maakStadsgeestServer(async (sql, args) => {
     assert.match(sql.trimStart(), /^(SELECT|WITH)\b/)
-    for (const { detail } of db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args)) {
+    const plan = await dbHttp.execute({ sql: `EXPLAIN QUERY PLAN ${sql}`, args })
+    for (const { detail } of plan.rows) {
       assert.doesNotMatch(detail, /^SCAN (ri|raw_items)\b/)
     }
-    return db.prepare(sql).all(...args)
-  })
+    return (await dbHttp.execute({ sql, args })).rows
+  }, { alleWooAnalyses: true })
   client = new Client({ name: 'stadsgeest-test', version: '1.0.0' })
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair()
   await server.connect(serverTransport)
@@ -109,10 +106,7 @@ before(async () => {
 
 after(async () => {
   await client?.close()
-  db?.close()
   dbHttp?.close()
-  if (bestand) await rm(bestand, { force: true })
-  if (map) await rmdir(map)
 })
 
 async function roepAan(naam, invoer) {
@@ -121,11 +115,23 @@ async function roepAan(naam, invoer) {
   return resultaat.structuredContent
 }
 
+async function verbindHttpMcp(accessToken) {
+  const httpClient = new Client({ name: 'stadsgeest-http-test', version: '1.0.0' })
+  const transport = new StreamableHTTPClientTransport(new URL(MCP_RESOURCE), {
+    requestInit: { headers: access(accessToken) },
+    fetch: (url, init) => behandelMcp(new Request(url, init), dbHttp),
+  })
+  await httpClient.connect(transport)
+  return httpClient
+}
+
 test('OAuth schermt alle drie MCP-functies af en een geldig token opent een tip met bronnen', async () => {
   process.env.DASHBOARD_SESSIE_SECRET = 'uitsluitend-voor-lokale-stadsgeest-mcp-fixtures'
+  process.env.DASHBOARD_WACHTWOORD_HASH_JASPER = 'a'.repeat(64)
+  process.env.DASHBOARD_WACHTWOORD_HASH_PIEN = 'b'.repeat(64)
+  delete process.env.DASHBOARD_WACHTWOORD_HASH_GIDEON
   const clientId = 'https://chatgpt.com/oauth/client.json'
   const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect'
-  const hash = waarde => createHash('sha256').update(waarde).digest('base64url')
   const verifier = randomBytes(32).toString('base64url')
   const autorisatieUrl = new URL('/api/mcp-oauth/authorize', MCP_ORIGIN)
   autorisatieUrl.search = new URLSearchParams({
@@ -146,7 +152,7 @@ test('OAuth schermt alle drie MCP-functies af en een geldig token opent een tip 
   const login = await autoriseer()
   assert.equal(new URL(login.headers.get('Location')).pathname, '/login')
   const cookieJasper = await cookie('jasper')
-  assert.equal((await autoriseer({ cookie: await cookie('pien') })).status, 403)
+  assert.equal((await autoriseer({ cookie: await cookie('gideon') })).status, 403)
   assert.equal((await autoriseer({ cookie: cookieJasper }, 'toestaan')).status, 403)
   assert.equal((await autoriseer({ cookie: cookieJasper, origin: 'null' }, 'toestaan')).status, 403)
   assert.equal((await autoriseer({ cookie: cookieJasper, origin: 'https://example.org' }, 'toestaan')).status, 403)
@@ -173,15 +179,9 @@ test('OAuth schermt alle drie MCP-functies af en een geldig token opent een tip 
   ])
   assert.deepEqual([eersteWissel.status, tweedeWissel.status].sort(), [200, 400])
   const toegang = await [eersteWissel, tweedeWissel].find(r => r.ok).json()
-  const access = waarde => ({ authorization: `Bearer ${waarde}` })
   assert.equal((await behandelMcp(new Request(MCP_RESOURCE, { headers: access('x'.repeat(43)) }), dbHttp)).status, 401)
 
-  const httpClient = new Client({ name: 'stadsgeest-http-test', version: '1.0.0' })
-  const transport = new StreamableHTTPClientTransport(new URL(MCP_RESOURCE), {
-    requestInit: { headers: access(toegang.access_token) },
-    fetch: (url, init) => behandelMcp(new Request(url, init), dbHttp),
-  })
-  await httpClient.connect(transport)
+  const httpClient = await verbindHttpMcp(toegang.access_token)
   try {
     const { tools } = await httpClient.listTools()
     assert.deepEqual(tools.map(tool => tool.name).sort(),
@@ -211,6 +211,48 @@ test('OAuth schermt alle drie MCP-functies af en een geldig token opent een tip 
   assert.equal((await behandelMcp(new Request(MCP_RESOURCE, { headers: access(toegang.access_token) }), dbHttp)).status, 401)
   assert.equal((await trekMcpTokenIn(tokenVerzoek({ token: vernieuwd.refresh_token }), dbHttp)).status, 200)
   assert.equal((await behandelMcp(new Request(MCP_RESOURCE, { headers: access(vernieuwd.access_token) }), dbHttp)).status, 401)
+
+  const redactieHeaders = { cookie: await cookie('pien'), origin: MCP_ORIGIN }
+  assert.equal((await autoriseer(redactieHeaders)).status, 200)
+  const redactieCode = async () => {
+    const toestemming = await autoriseer(redactieHeaders, 'toestaan')
+    assert.equal(toestemming.status, 303)
+    return new URL(toestemming.headers.get('location')).searchParams.get('code')
+  }
+  const openstaandeCode = await redactieCode()
+  const redactieWissel = await wisselMcpToken(tokenVerzoek({ ...codeVelden, code: await redactieCode() }), dbHttp)
+  assert.equal(redactieWissel.status, 200)
+  const redactietoegang = await redactieWissel.json()
+  assert.match(redactietoegang.access_token, /^sg2_/)
+  const redactieClient = await verbindHttpMcp(redactietoegang.access_token)
+  try {
+    const tips = await redactieClient.callTool({ name: 'stadsgeest_zoek_tips', arguments: { zoekterm: 'terugvordering' } })
+    assert.deepEqual(tips.structuredContent.tips.map(tip => tip.id), [1])
+    const tip = await redactieClient.callTool({ name: 'stadsgeest_open_tip', arguments: { tip_id: 1 } })
+    assert.equal(tip.structuredContent.bronnen[0].url, 'https://example.org/primair')
+    const woo = await redactieClient.callTool({ name: 'stadsgeest_lees_woo', arguments: { dossier_slug: 'wijkteams' } })
+    assert.deepEqual(woo.structuredContent.analyses.map(a => a.id), ['wijkteams-leemte'])
+    const voorstel = await redactieClient.callTool({ name: 'stadsgeest_lees_woo', arguments: { analyse_id: 'wijkteams-leemte' } })
+    assert.equal(voorstel.structuredContent.analyse.concept, 'Actuele tekst')
+    const afgevallen = await redactieClient.callTool({ name: 'stadsgeest_lees_woo', arguments: { analyse_id: 'wijkteams-gevonden' } })
+    assert.equal(afgevallen.isError, true)
+  } finally {
+    await redactieClient.close()
+  }
+
+  delete process.env.DASHBOARD_WACHTWOORD_HASH_PIEN
+  assert.equal((await autoriseer(redactieHeaders, 'toestaan')).status, 403)
+  assert.equal((await wisselMcpToken(tokenVerzoek({ ...codeVelden, code: openstaandeCode }), dbHttp)).status, 400)
+  assert.equal((await wisselMcpToken(tokenVerzoek({ grant_type: 'refresh_token', refresh_token: redactietoegang.refresh_token }), dbHttp)).status, 400)
+  assert.equal((await behandelMcp(new Request(MCP_RESOURCE, { headers: access(redactietoegang.access_token) }), dbHttp)).status, 401)
+
+  const oudeKoppeling = await verbindHttpMcp(bestaandJasperToken)
+  try {
+    const nogBeschikbaar = await oudeKoppeling.callTool({ name: 'stadsgeest_lees_woo', arguments: { analyse_id: 'wijkteams-gevonden' } })
+    assert.equal(nogBeschikbaar.structuredContent.analyse.uitkomst, 'document_gevonden')
+  } finally {
+    await oudeKoppeling.close()
+  }
 })
 
 test('zoeken combineert trefwoorden en filters, doorloopt pagina’s en retourneert echte tiplinks', async () => {

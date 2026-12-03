@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { veiligeWooUrl, valideerWooAnalyse, WOO_UITKOMSTEN } from './wooFactor.ts'
+import { WOO_REDACTIE_VOORWAARDE } from './wooFactorStore.ts'
 
 const dashboard = 'https://stadsgeest.nl/nieuwsplein33'
 const tipId = z.number().int().positive().describe('Numeriek tip-ID uit Stadsgeest')
@@ -119,7 +120,7 @@ async function openTip(lees, { tip_id, bron_offset = 0 }) {
   }
 }
 
-async function leesWooAnalyses(lees, { analyse_id, dossier_slug, tip_id, offset = 0 }) {
+async function leesWooAnalyses(lees, { analyse_id, dossier_slug, tip_id, offset = 0 }, alleWooAnalyses) {
   if ([analyse_id, dossier_slug, tip_id].filter(waarde => waarde !== undefined).length > 1) {
     return fout('Gebruik één filter: analyse-ID, dossiercode of tip-ID.')
   }
@@ -133,11 +134,12 @@ async function leesWooAnalyses(lees, { analyse_id, dossier_slug, tip_id, offset 
   }
 
   const wooUrl = `${dashboard}/woo-factor`
+  const redactieFilter = alleWooAnalyses ? '' : ` AND ${WOO_REDACTIE_VOORWAARDE}`
   if (analyse_id) {
     const [rij] = await lees(`
       SELECT c.analyse_json, c.concept, c.besluit, c.revision, c.updated_at, d.naam AS dossier_naam
       FROM woo_factor_cases c JOIN dossiers d ON d.id = c.dossier_id
-      WHERE c.id = ?
+      WHERE c.id = ?${redactieFilter}
     `, [analyse_id])
     if (!rij) return fout('Deze opgeslagen Woo-analyse is niet gevonden.')
 
@@ -184,7 +186,7 @@ async function leesWooAnalyses(lees, { analyse_id, dossier_slug, tip_id, offset 
            json_extract(c.analyse_json, '$.uitkomst') AS uitkomst,
            CASE WHEN json_extract(c.analyse_json, '$.uitkomst') = 'informatieleemte' THEN c.besluit END AS redactioneel_besluit
     FROM woo_factor_cases c JOIN dossiers d ON d.id = c.dossier_id
-    WHERE ${voorwaarde}
+    WHERE ${voorwaarde}${redactieFilter}
     ORDER BY c.updated_at DESC, c.id
     LIMIT ? OFFSET ?
   `, [...(filter === undefined ? [] : [filter]), limiet + 1, offset])
@@ -216,7 +218,7 @@ function registreer(server, lees, naam, titel, description, inputSchema, uitvoer
   })
 }
 
-export function maakStadsgeestServer(lees) {
+export function maakStadsgeestServer(lees, { alleWooAnalyses = false } = {}) {
   const server = new McpServer({ name: 'stadsgeest', version: '1.0.0' }, {
     instructions: 'Zoek eerst tips voor een onderwerp en open gevonden tip-IDs voor details en bronnen. ' +
       'Zoek bestaande Woo-analyses via tip-ID of dossiercode en gebruik daarna het analyse-ID voor het volledige controlelog. ' +
@@ -229,6 +231,7 @@ export function maakStadsgeestServer(lees) {
     'Haal een bestaande tip op met de briefing, vervolgvragen, bronlinks en eventuele dossierverwijzing.',
     z.strictObject({ tip_id: tipId, bron_offset: offsetInvoer.describe('Gebruik volgende_bron_offset uit de vorige pagina') }), openTip)
   registreer(server, lees, 'stadsgeest_lees_woo', 'Lees bestaande Woo-analyses',
-    'Vind opgeslagen Woo-analyses, optioneel voor een dossier of tip. Geef een analyse-ID voor uitkomst, bewijsgrens, controlelog en eventueel het actuele concept.', WooInvoer, leesWooAnalyses)
+    'Vind opgeslagen Woo-analyses, optioneel voor een dossier of tip. Geef een analyse-ID voor uitkomst, bewijsgrens, controlelog en eventueel het actuele concept.',
+    WooInvoer, (query, invoer) => leesWooAnalyses(query, invoer, alleWooAnalyses))
   return server
 }

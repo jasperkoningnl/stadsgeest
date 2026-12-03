@@ -1,7 +1,7 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import type { Client } from '@libsql/client'
 import { maakStadsgeestServer } from './stadsgeestMcp.mjs'
-import { heeftMcpToegang, mcpLoginVereist, MCP_ORIGIN } from './stadsgeestMcpAuth.ts'
+import { mcpGebruiker, mcpLoginVereist, MCP_ORIGIN } from './stadsgeestMcpAuth.ts'
 
 export async function behandelMcp(request: Request, db: Client | null) {
   const headers = { 'Cache-Control': 'no-store' }
@@ -10,16 +10,17 @@ export async function behandelMcp(request: Request, db: Client | null) {
     return new Response(null, { status: 403, headers })
   }
   const autorisatie = request.headers.get('authorization')
-  const accessToken = autorisatie?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1]
+  const accessToken = autorisatie?.match(/^Bearer ((?:sg2_)?[A-Za-z0-9_-]{43})$/i)?.[1]
   if (!accessToken) return mcpLoginVereist(Boolean(autorisatie))
 
   try {
     if (!db) return new Response(null, { status: 503, headers })
-    if (!await heeftMcpToegang(db, accessToken)) return mcpLoginVereist(true)
+    const gebruiker = await mcpGebruiker(db, accessToken)
+    if (!gebruiker) return mcpLoginVereist(true)
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { ...headers, Allow: 'POST' } })
 
     const server = maakStadsgeestServer(async (sql: string, args: (string | number)[]) =>
-      (await db.execute({ sql, args })).rows)
+      (await db.execute({ sql, args })).rows, { alleWooAnalyses: gebruiker === 'jasper' })
     const transport = new WebStandardStreamableHTTPServerTransport({
       enableJsonResponse: true,
       maxRequestBodySize: 64 * 1024,

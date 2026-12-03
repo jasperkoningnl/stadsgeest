@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { Client } from '@libsql/client'
-import { huidigeGebruiker } from '../dashboardAuth.ts'
+import { actieveDashboardGebruikers, huidigeGebruiker } from '../dashboardAuth.ts'
 
 export const MCP_ORIGIN = 'https://stadsgeest.nl'
 export const MCP_RESOURCE = `${MCP_ORIGIN}/api/mcp`
@@ -11,7 +11,8 @@ const CHATGPT_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect'
 const TOEGANG_DUUR = 60 * 60
 const KOPPELING_DUUR = 30 * 24 * 60 * 60
 const CODE_DUUR = 5 * 60
-const TOKEN = /^[A-Za-z0-9_-]{43}$/
+const CHALLENGE = /^[A-Za-z0-9_-]{43}$/
+const TOKEN = /^(?:sg2_)?[A-Za-z0-9_-]{43}$/
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/
 const GEEN_CACHE = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }
 
@@ -39,7 +40,9 @@ export const MCP_OAUTH_METADATA = {
 }
 
 const nu = () => Math.floor(Date.now() / 1000)
-const token = () => randomBytes(32).toString('base64url')
+// De vorige versie accepteert alleen tokens van 43 tekens. Zo kan zij bij een
+// rollback geen nieuwe redactiegrant met de oude Jasper-rechten uitvoeren.
+const token = () => `sg2_${randomBytes(32).toString('base64url')}`
 const hash = (waarde: string) => createHash('sha256').update(waarde).digest('base64url')
 
 function fout(error: string, status = 400) {
@@ -55,14 +58,15 @@ export function mcpLoginVereist(ongeldig: boolean) {
   })
 }
 
-export async function heeftMcpToegang(db: Client, accessToken: string) {
-  if (!TOKEN.test(accessToken)) return false
+export async function mcpGebruiker(db: Client, accessToken: string): Promise<string | null> {
+  if (!TOKEN.test(accessToken)) return null
   const tijd = nu()
   const r = await db.execute({
-    sql: 'SELECT 1 FROM mcp_oauth_grants WHERE access_hash=? AND access_vervalt>? AND vervalt>?',
+    sql: 'SELECT gebruiker FROM mcp_oauth_grants WHERE access_hash=? AND access_vervalt>? AND vervalt>?',
     args: [hash(accessToken), tijd, tijd],
   })
-  return r.rows.length === 1
+  const gebruiker = r.rows[0]?.gebruiker
+  return typeof gebruiker === 'string' && actieveDashboardGebruikers().includes(gebruiker) ? gebruiker : null
 }
 
 function uniekeVelden(params: URLSearchParams, velden: string[]) {
@@ -149,18 +153,19 @@ export async function autoriseerMcp(request: Request, db: Client, valideerClient
   if (url.search.length > 4096 || !uniekeVelden(params, velden) ||
       params.get('client_id') !== CHATGPT_CLIENT || params.get('redirect_uri') !== CHATGPT_CALLBACK ||
       params.get('response_type') !== 'code' || !state || state.length > 1024 ||
-      params.get('code_challenge_method') !== 'S256' || !challenge || !TOKEN.test(challenge) || !geldigeScope(params)) {
+      params.get('code_challenge_method') !== 'S256' || !challenge || !CHALLENGE.test(challenge) || !geldigeScope(params)) {
     return fout('invalid_request')
   }
 
   const gebruiker = await huidigeGebruiker(request.headers.get('cookie'))
+  const actief = gebruiker !== null && actieveDashboardGebruikers().includes(gebruiker)
   if (request.method === 'GET') {
     if (!gebruiker) {
       const login = new URL('/login', MCP_ORIGIN)
       login.searchParams.set('from', `${oauthPad}/authorize${url.search}`)
       return new Response(null, { status: 303, headers: { ...GEEN_CACHE, Location: login.href } })
     }
-    if (gebruiker !== 'jasper') return fout('access_denied', 403)
+    if (!actief) return fout('access_denied', 403)
     if (!await valideerClient()) return fout('temporarily_unavailable', 503)
     return new Response(TOESTEMMING, {
       headers: {
@@ -173,7 +178,7 @@ export async function autoriseerMcp(request: Request, db: Client, valideerClient
     })
   }
 
-  if (gebruiker !== 'jasper' || request.headers.get('origin') !== MCP_ORIGIN) return fout('access_denied', 403)
+  if (!actief || request.headers.get('origin') !== MCP_ORIGIN) return fout('access_denied', 403)
   const formulier = await leesFormulier(request)
   if (formulier?.getAll('besluit').length !== 1) return fout('invalid_request')
   const besluit = formulier?.get('besluit')
@@ -185,8 +190,8 @@ export async function autoriseerMcp(request: Request, db: Client, valideerClient
   await db.batch([
     { sql: 'DELETE FROM mcp_oauth_grants WHERE vervalt<=?', args: [tijd] },
     {
-      sql: 'INSERT INTO mcp_oauth_grants (code_hash, pkce, vervalt) VALUES (?, ?, ?)',
-      args: [hash(code), challenge, tijd + CODE_DUUR],
+      sql: 'INSERT INTO mcp_oauth_grants (code_hash, pkce, vervalt, gebruiker) VALUES (?, ?, ?, ?)',
+      args: [hash(code), challenge, tijd + CODE_DUUR, gebruiker],
     },
   ], 'write')
   return terugNaarChatGPT({ code }, state)
@@ -198,6 +203,9 @@ export async function wisselMcpToken(request: Request, db: Client) {
   if (!params || !uniekeVelden(params, velden) || !geldigeScope(params)) return fout('invalid_request')
   if (params.get('client_id') !== CHATGPT_CLIENT || request.headers.has('authorization')) return fout('invalid_client', 401)
 
+  const actieveGebruikers = actieveDashboardGebruikers()
+  if (!actieveGebruikers.length) return fout('invalid_grant')
+  const actieveVoorwaarde = `gebruiker IN (${actieveGebruikers.map(() => '?').join(', ')})`
   const grantType = params.get('grant_type')
   const accessToken = token()
   const refreshToken = token()
@@ -210,16 +218,16 @@ export async function wisselMcpToken(request: Request, db: Client) {
     if (params.get('redirect_uri') !== CHATGPT_CALLBACK || !TOKEN.test(code) || !VERIFIER.test(verifier)) return fout('invalid_grant')
     resultaat = await db.execute({
       sql: `UPDATE mcp_oauth_grants SET code_hash=NULL, pkce=NULL, access_hash=?, access_vervalt=?, refresh_hash=?, vervalt=?
-            WHERE code_hash=? AND pkce=? AND vervalt>? RETURNING access_vervalt`,
-      args: [hash(accessToken), accessVervalt, hash(refreshToken), tijd + KOPPELING_DUUR, hash(code), hash(verifier), tijd],
+            WHERE code_hash=? AND pkce=? AND vervalt>? AND ${actieveVoorwaarde} RETURNING access_vervalt`,
+      args: [hash(accessToken), accessVervalt, hash(refreshToken), tijd + KOPPELING_DUUR, hash(code), hash(verifier), tijd, ...actieveGebruikers],
     })
   } else if (grantType === 'refresh_token') {
     const refresh = params.get('refresh_token') ?? ''
     if (!TOKEN.test(refresh)) return fout('invalid_grant')
     resultaat = await db.execute({
       sql: `UPDATE mcp_oauth_grants SET access_hash=?, access_vervalt=MIN(?,vervalt), refresh_hash=?
-            WHERE refresh_hash=? AND vervalt>? RETURNING access_vervalt`,
-      args: [hash(accessToken), accessVervalt, hash(refreshToken), hash(refresh), tijd],
+            WHERE refresh_hash=? AND vervalt>? AND ${actieveVoorwaarde} RETURNING access_vervalt`,
+      args: [hash(accessToken), accessVervalt, hash(refreshToken), hash(refresh), tijd, ...actieveGebruikers],
     })
   } else {
     return fout('unsupported_grant_type')
