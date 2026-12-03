@@ -165,6 +165,8 @@ export async function autoriseerMcp(request: Request, db: Client, valideerClient
     return new Response(TOESTEMMING, {
       headers: {
         ...GEEN_CACHE,
+        // Met no-referrer verstuurt het formulier Origin: null, ook op dezelfde site.
+        'Referrer-Policy': 'same-origin',
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com",
       },
