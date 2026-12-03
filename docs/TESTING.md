@@ -18,7 +18,9 @@ npm run build
 package in `scraper/`. `npm run test:dashboard` draait de tests van de pure
 dashboardhelpers (`src/lib/dashboard/__tests__/`, briefingparser en
 naamontleding) rechtstreeks met Node (type stripping, dus imports met `.ts`).
-`npm run check` voert lint, beide testsets en de build achter elkaar uit. Database-afhankelijke schema- en entity-tests staan apart onder
+`npm run test:mcp` controleert de ChatGPT-koppeling via HTTP en OAuth
+met een tijdelijke testdatabase. `npm run check` voert lint, de drie testsets
+en de build achter elkaar uit. Database-afhankelijke schema- en entity-tests staan apart onder
 `npm --prefix scraper run test:integration`; draai die alleen met geldige
 productietoegang en behandel ze als gerichte livecontrole.
 

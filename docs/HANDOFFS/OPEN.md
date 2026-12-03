@@ -10,6 +10,7 @@ punt zodra het is opgelost; de uitleg staat in het weekbestand. Cijfers staan in
 
 ## Wacht op Jasper
 
+- Stadsgeest-plugin installeren (12-03).
 - Turso: plan verhogen of verbruik terugbrengen; 35% van het maandquotum op 5 oktober.
 - Statenstukken: strengere toets (treffers naar lengte) of achtergrondstatus voor grote provinciebrede stukken (10-02).
 - Tier 3: andere oplossing dan niet meer opslaan (10-04). Rolcontrole in de API-routes en de weekmailroute zijn geparkeerd.

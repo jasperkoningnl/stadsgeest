@@ -10,16 +10,19 @@
     "lint": "eslint src next.config.ts",
     "test": "npm --prefix scraper test",
     "test:dashboard": "node --test \"src/lib/dashboard/__tests__/*.test.ts\"",
+    "test:mcp": "node --test scripts/stadsgeest-mcp.test.mjs",
     "docs:check": "node scripts/check-docs.mjs",
     "stand": "node scraper/src/stand.cjs",
-    "check": "npm run lint && npm test && npm run test:dashboard && npm run build"
+    "check": "npm run lint && npm test && npm run test:dashboard && npm run test:mcp && npm run build"
   },
   "dependencies": {
     "@libsql/client": "^0.17.4",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "next": "16.2.6",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "resend": "^6.26.0"
+    "resend": "^6.26.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
